@@ -480,6 +480,7 @@ routerAdd(
     for (var i = 0; i < events.length; i++) {
       var ev = events[i]
       var pendingIssue = null
+      var resolvedOwnerId = null
       function setPendingIssue(motivo, tipo) {
         if (pendingIssue) return
         pendingIssue = {
@@ -609,12 +610,14 @@ routerAdd(
         if (ev.links.owner_code) {
           try {
             var validationOwnerCode = canonicalOwnerCode(ev.links.owner_code)
-            $app.findFirstRecordByFilter(
-              'com_vinculos_externos',
-              "sistema_origem='activecampaign' && external_type='business_owner' && external_id='" +
-                validationOwnerCode +
-                "'",
-            )
+            resolvedOwnerId = $app
+              .findFirstRecordByFilter(
+                'com_vinculos_externos',
+                "sistema_origem='activecampaign' && external_type='business_owner' && external_id='" +
+                  validationOwnerCode +
+                  "'",
+              )
+              .getString('record_id')
           } catch (_) {
             kind = 'error'
             setPendingIssue('Responsável comercial não está mapeado no Aplicativo Comercial.')
@@ -634,6 +637,8 @@ routerAdd(
       }
       counts[kind]++
       var plannedAction = { kind: kind, event: ev, idempotency_key: key }
+      if ((kind === 'create' || kind === 'update') && resolvedOwnerId !== null)
+        plannedAction.resolved_owner_id = resolvedOwnerId
       if (pendingIssue && (kind === 'error' || kind === 'conflict'))
         plannedAction.pending = pendingIssue
       actions.push(plannedAction)
@@ -870,7 +875,8 @@ routerAdd(
     if (running.length) return e.json(423, { error: 'RECONCILIACAO_EM_ANDAMENTO' })
 
     var executionId = '',
-      txError = ''
+      txError = '',
+      ownerMappingChanged = false
     try {
       $app.runInTransaction(function (tx) {
         var txDryGuard = tx.findRecordById('com_execucoes_sincronizacao', dry.id)
@@ -967,12 +973,19 @@ routerAdd(
             var owner = null
             if (ev.links.owner_code) {
               var executionOwnerCode = canonicalOwnerCode(ev.links.owner_code)
-              owner = tx.findFirstRecordByFilter(
-                'com_vinculos_externos',
-                "sistema_origem='activecampaign' && external_type='business_owner' && external_id='" +
-                  executionOwnerCode +
-                  "'",
-              )
+              try {
+                owner = tx.findFirstRecordByFilter(
+                  'com_vinculos_externos',
+                  "sistema_origem='activecampaign' && external_type='business_owner' && external_id='" +
+                    executionOwnerCode +
+                    "'",
+                )
+              } catch (_) {}
+              // Planos anteriores sem a identidade confirmada também exigem nova simulação.
+              if (!owner || owner.getString('record_id') !== action.resolved_owner_id) {
+                ownerMappingChanged = true
+                throw new Error('FINGERPRINT_OBSOLETO')
+              }
             }
             var dealStatus = String(ev.data.status)
             var preserveLocalProspectDisqualification =
@@ -1234,6 +1247,7 @@ routerAdd(
     } catch (error) {
       txError = String(error).slice(0, 240)
     }
+    if (ownerMappingChanged) return e.json(409, { error: 'FINGERPRINT_OBSOLETO' })
     if (txError) return e.json(409, { error: 'EXECUCAO_REVERTIDA', detail: txError })
     return e.json(200, {
       execution_id: executionId,

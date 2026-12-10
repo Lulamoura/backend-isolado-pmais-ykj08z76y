@@ -10,6 +10,7 @@ import { VinculosTab } from '@/components/foundation/VinculosTab'
 import { useIsSuperAdmin } from '@/hooks/use-is-superadmin'
 import { ActiveCampaignReconciliationCard } from '@/components/foundation/ActiveCampaignReconciliationCard'
 import { ActiveCampaignDealUrlCard } from '@/components/foundation/ActiveCampaignDealUrlCard'
+import { ActiveCampaignBusinessOwnersCard } from '@/components/foundation/ActiveCampaignBusinessOwnersCard'
 import { useSearchParams } from 'react-router-dom'
 
 export default function Foundation() {
@@ -123,6 +124,7 @@ export default function Foundation() {
           {isSuperAdmin && !loadingSuperAdmin ? (
             <div className="space-y-4">
               <ActiveCampaignDealUrlCard />
+              <ActiveCampaignBusinessOwnersCard />
               <ActiveCampaignReconciliationCard />
             </div>
           ) : null}
