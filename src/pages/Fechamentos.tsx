@@ -36,6 +36,7 @@ import {
   filterAndSortCommercial,
   type CommercialSort,
 } from '@/lib/commercial-context'
+import { formatDateOnly } from '@/lib/date-only'
 
 const motivos: Array<{ value: MotivoPerda; label: string }> = [
   { value: 'preco', label: 'Preço' },
@@ -223,6 +224,10 @@ export default function Fechamentos() {
       <div className="grid gap-4 md:grid-cols-2">
         {itensVisiveis.map((item) => {
           const terminal = Boolean(item.negocio.resultado)
+          const orientacaoReagendamentoId =
+            somenteRecuperacoes && item.agenda && item.contexto.activecampaign_url
+              ? `orientacao-recuperacao-${item.negocio.id}`
+              : undefined
           const perdeuContato = motivo[item.negocio.id] === 'perdeu_contato'
           const contatoValido =
             !perdeuContato ||
@@ -422,9 +427,23 @@ export default function Fechamentos() {
                     </div>
                     <p className="text-sm text-slate-600">
                       {item.agenda
-                        ? `Recuperação em ${item.agenda.data_alvo}`
+                        ? somenteRecuperacoes
+                          ? `Data de Recuperação Comercial: ${formatDateOnly(item.agenda.data_alvo)}`
+                          : `Recuperação em ${item.agenda.data_alvo}`
                         : 'Sem agenda de recuperação ativa'}
                     </p>
+                    {orientacaoReagendamentoId && (
+                      <div
+                        id={orientacaoReagendamentoId}
+                        className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700"
+                      >
+                        <p>
+                          Para reagendar, altere a <strong>Data de Recuperação Comercial</strong> no
+                          ActiveCampaign.
+                        </p>
+                        <p>Alterar só a Data de Ação ou a nota não muda esta fila.</p>
+                      </div>
+                    )}
                     <div className="flex flex-wrap gap-2">
                       {item.contexto.activecampaign_url ? (
                         <Button
@@ -435,6 +454,7 @@ export default function Fechamentos() {
                         >
                           <a
                             href={item.contexto.activecampaign_url}
+                            aria-describedby={orientacaoReagendamentoId}
                             target="_blank"
                             rel="noreferrer"
                           >
