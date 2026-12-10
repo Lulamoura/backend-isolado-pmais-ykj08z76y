@@ -348,6 +348,8 @@
           )
           var ctx = contexto($app, pub)
           if (!podeAcessar(user, slug, ctx.negocio)) continue
+          var resultado = ctx.negocio.getString('resultado')
+          if (resultado === 'ganho' || resultado === 'perdido') continue
           var abriu = propostaTemAbertura($app, propostaId)
           if (abriu || (ctx.proposta.getString('decisao_publica') || 'pendente') !== 'pendente')
             continue
