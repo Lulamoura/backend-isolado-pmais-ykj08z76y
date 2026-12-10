@@ -119,6 +119,23 @@ const contextoNexo = {
 }
 
 describe('Propostas', () => {
+  it('mostra o ID ActiveCampaign no card sem abrir a proposta', async () => {
+    render(<Propostas />)
+    expect(await screen.findByText('ID ActiveCampaign: 4792')).toBeVisible()
+  })
+
+  it('não usa o ID interno se o negócio não tiver vínculo ActiveCampaign', async () => {
+    listarPropostas.mockResolvedValue({
+      itens: [{ ...itemProposta, contexto: { ...itemProposta.contexto, external_id: '' } }],
+      configuracao: { aprovacao_interna_obrigatoria: false },
+    })
+    render(<Propostas />)
+    expect(
+      await screen.findByText(itemProposta.negocio.titulo, { selector: '.font-semibold' }),
+    ).toBeVisible()
+    expect(screen.queryByText(/ID ActiveCampaign:/)).not.toBeInTheDocument()
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     Object.defineProperty(navigator, 'clipboard', {

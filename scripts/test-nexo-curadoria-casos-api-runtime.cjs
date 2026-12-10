@@ -224,6 +224,8 @@ const cases = [
     fontes: ['activecampaign'],
     empresa_nome: 'Cliente E',
     negocio_numero: 'OE-505',
+    responsavel_id: 'superadmin-1',
+    equipe_id: 'team-1',
     assunto_chave: 'politica_comercial',
     titulo: 'Condição comercial sensível identificada',
     resumo_factual: 'Foi identificada recorrência que envolve política comercial.',
@@ -322,6 +324,27 @@ const collections = {
   com_ledger_comercial: [],
   com_nexo_curadoria_evidencias: [],
   com_nexo_curadoria_outbox_auditoria: [],
+  com_negocios: [
+    new MockRecord('com_negocios', 'business-501', {
+      oe_numero: 'OE-501',
+      titulo: 'Serviço recorrente',
+      responsavel_id: 'manager-1',
+      equipe_id: 'team-1',
+    }),
+    new MockRecord('com_negocios', 'business-999', {
+      oe_numero: 'OE-999',
+      titulo: 'Negócio fora do escopo',
+      responsavel_id: 'owner-9',
+      equipe_id: 'team-9',
+    }),
+    new MockRecord('com_negocios', 'business-777', {
+      oe_numero: 'OE-777',
+      titulo: 'Negócio coberto por substituição',
+      responsavel_id: 'owner-away',
+      equipe_id: 'team-7',
+    }),
+  ],
+  com_vinculos_externos: [],
   com_substituicoes: [
     new MockRecord('com_substituicoes', 'substitution-1', {
       titular_id: 'owner-away',
@@ -534,9 +557,10 @@ function invokeTransition(auth, id, body) {
   return response
 }
 
-function invokeOutbox(auth, origin) {
+function invokeOutbox(auth, origin, body) {
   let response = null
   const effectiveOrigin = arguments.length >= 2 ? origin : previewAppOrigin
+  const requestBody = body || { limite: 10 }
   const e = {
     auth,
     request: {
@@ -544,7 +568,7 @@ function invokeOutbox(auth, origin) {
         get: (name) => (name === 'Origin' ? effectiveOrigin || '' : ''),
       },
     },
-    requestInfo: () => ({ body: { limite: 10 } }),
+    requestInfo: () => ({ body: requestBody }),
     json(status, payload) {
       response = { status, payload }
       return response
@@ -733,6 +757,112 @@ const outOfScopeTransition = invokeTransition(manager, 'case-out-of-scope', {
 })
 assert.equal(outOfScopeTransition.status, 403)
 
+const directionStateDraft = new MockRecord(
+  'com_nexo_curadoria_casos',
+  'case-direction-state-draft',
+  {
+    revisao: 1,
+    status: 'aguardando_direcao',
+    fonte_principal: 'whatsapp_uazapi',
+    fontes: ['whatsapp_uazapi'],
+    empresa_nome: 'Cliente de alçada executiva',
+    responsavel_id: 'manager-1',
+    equipe_id: 'team-1',
+    assunto_chave: 'preferencia_comunicacao',
+    titulo: 'Caso encaminhado voluntariamente à direção',
+    resumo_factual: 'A direção foi acionada pelo fluxo humano.',
+    motivo_curadoria: 'Aguardando decisão executiva.',
+    evidencia_contagem: 1,
+    recorrencia_contagem: 1,
+    risco_classe: 'medio',
+    alcada: 'direcao',
+    sensivel_motivos: [],
+    confianca: 'media',
+    human_review_required: true,
+    automatic_promotion_allowed: false,
+    conhecimento_status: 'nao_publicado',
+  },
+)
+const directionStateSubmit = new MockRecord(
+  'com_nexo_curadoria_casos',
+  'case-direction-state-submit',
+  { ...directionStateDraft.values },
+)
+cases.push(directionStateDraft, directionStateSubmit)
+
+const managerCannotDraftDirectionState = invokeTransition(manager, 'case-direction-state-draft', {
+  acao: 'salvar_rascunho',
+  expected_revision: 1,
+  entrevista_etapa: 4,
+  entrevista_respostas: ['Regra', 'Exceção', 'Aplicação', 'Justificativa'],
+  regra_candidata: 'Regra',
+})
+assert.equal(managerCannotDraftDirectionState.status, 403)
+const managerCannotSubmitDirectionState = invokeTransition(manager, 'case-direction-state-submit', {
+  acao: 'encaminhar_direcao',
+  expected_revision: 1,
+  entrevista_etapa: 4,
+  entrevista_respostas: ['Regra', 'Exceção', 'Aplicação', 'Justificativa'],
+  regra_candidata: 'Regra',
+  decisao_observacao: 'Justificativa',
+})
+assert.equal(managerCannotSubmitDirectionState.status, 403)
+
+const voluntarilyEscalated = new MockRecord(
+  'com_nexo_curadoria_casos',
+  'case-voluntarily-escalated',
+  {
+    revisao: 1,
+    status: 'aberto_curadoria',
+    fonte_principal: 'whatsapp_uazapi',
+    fontes: ['whatsapp_uazapi'],
+    empresa_nome: 'Cliente escalado voluntariamente',
+    responsavel_id: 'superadmin-1',
+    equipe_id: 'team-1',
+    assunto_chave: 'preferencia_comunicacao',
+    titulo: 'Orientação gerencial escalada à direção',
+    resumo_factual: 'O caso foi escalado por decisão humana.',
+    motivo_curadoria: 'Revisão executiva solicitada.',
+    evidencia_contagem: 1,
+    recorrencia_contagem: 1,
+    risco_classe: 'medio',
+    alcada: 'gestao_comercial',
+    sensivel_motivos: [],
+    confianca: 'media',
+    human_review_required: true,
+    automatic_promotion_allowed: false,
+    conhecimento_status: 'nao_publicado',
+  },
+)
+cases.push(voluntarilyEscalated)
+const voluntaryDirectionCommand = {
+  acao: 'encaminhar_direcao',
+  expected_revision: 1,
+  entrevista_etapa: 4,
+  entrevista_respostas: ['Regra', 'Exceção', 'Aplicação', 'Justificativa'],
+  regra_candidata: 'Regra',
+  decisao_observacao: 'Justificativa',
+}
+const voluntaryDirection = invokeTransition(
+  superadmin,
+  'case-voluntarily-escalated',
+  voluntaryDirectionCommand,
+)
+assert.equal(voluntaryDirection.status, 200)
+assert.equal(voluntaryDirection.payload.caso.status, 'aguardando_direcao')
+const voluntaryProfileBeforeReplay = superadmin.getString('perfil_id')
+const voluntaryTeamBeforeReplay = superadmin.getString('equipe_id')
+superadmin.set('perfil_id', managerProfile.id)
+superadmin.set('equipe_id', 'team-1')
+const revokedVoluntaryReplay = invokeTransition(
+  superadmin,
+  'case-voluntarily-escalated',
+  voluntaryDirectionCommand,
+)
+assert.equal(revokedVoluntaryReplay.status, 403)
+superadmin.set('perfil_id', voluntaryProfileBeforeReplay)
+superadmin.set('equipe_id', voluntaryTeamBeforeReplay)
+
 const sensitiveOpen = cases.find((row) => row.id === 'case-sensitive-open')
 const executiveCannotWrite = invokeTransition(executive, 'case-sensitive-open', {
   acao: 'encaminhar_direcao',
@@ -784,6 +914,414 @@ assert.equal(
   'Submeter condições excepcionais à direção.',
 )
 
+const adjustedDirection = invokeTransition(superadmin, 'case-sensitive-open', {
+  acao: 'encaminhar_direcao',
+  expected_revision: 2,
+  entrevista_etapa: 4,
+  entrevista_respostas: [
+    'Submeter apenas condições excepcionais à direção.',
+    'Não se aplica a condições já previstas em contrato.',
+    'A gestão registra a decisão no negócio.',
+    'Encaminhar novamente após o ajuste solicitado.',
+  ],
+  regra_candidata: 'Submeter apenas condições excepcionais à direção.',
+  decisao_observacao: 'Encaminhar novamente após o ajuste solicitado.',
+})
+assert.equal(adjustedDirection.status, 200)
+assert.equal(adjustedDirection.payload.caso.status, 'aguardando_direcao')
+assert.equal(adjustedDirection.payload.caso.revisao, 3)
+assert.equal(sensitiveOpen.getInt('entrevista_etapa'), 4)
+assert.equal(
+  sensitiveOpen.getString('regra_candidata'),
+  'Submeter apenas condições excepcionais à direção.',
+)
+assert.equal(outbox.length, 0)
+
+const superadminProfileBeforeReplay = superadmin.getString('perfil_id')
+const superadminTeamBeforeReplay = superadmin.getString('equipe_id')
+superadmin.set('perfil_id', managerProfile.id)
+superadmin.set('equipe_id', 'team-1')
+const revokedDirectionReplay = invokeTransition(superadmin, 'case-sensitive-open', {
+  acao: 'encaminhar_direcao',
+  expected_revision: 2,
+  entrevista_etapa: 4,
+  entrevista_respostas: [
+    'Submeter apenas condições excepcionais à direção.',
+    'Não se aplica a condições já previstas em contrato.',
+    'A gestão registra a decisão no negócio.',
+    'Encaminhar novamente após o ajuste solicitado.',
+  ],
+  regra_candidata: 'Submeter apenas condições excepcionais à direção.',
+  decisao_observacao: 'Encaminhar novamente após o ajuste solicitado.',
+})
+assert.equal(revokedDirectionReplay.status, 403)
+superadmin.set('perfil_id', superadminProfileBeforeReplay)
+superadmin.set('equipe_id', superadminTeamBeforeReplay)
+
+const divergentDirectionStageReplay = invokeTransition(superadmin, 'case-sensitive-open', {
+  acao: 'encaminhar_direcao',
+  expected_revision: 2,
+  entrevista_etapa: 3,
+  entrevista_respostas: [
+    'Submeter apenas condições excepcionais à direção.',
+    'Não se aplica a condições já previstas em contrato.',
+    'A gestão registra a decisão no negócio.',
+    'Encaminhar novamente após o ajuste solicitado.',
+  ],
+  regra_candidata: 'Submeter apenas condições excepcionais à direção.',
+  decisao_observacao: 'Encaminhar novamente após o ajuste solicitado.',
+})
+assert.equal(divergentDirectionStageReplay.status, 409)
+assert.equal(divergentDirectionStageReplay.payload.error, 'REPLAY_DIVERGENTE')
+
+const directionDraft = invokeTransition(superadmin, 'case-sensitive-open', {
+  acao: 'salvar_rascunho',
+  expected_revision: 3,
+  entrevista_etapa: 4,
+  entrevista_respostas: [
+    'Submeter apenas condições excepcionais à direção.',
+    'Não se aplica a condições já previstas em contrato.',
+    'A gestão registra a decisão no negócio.',
+    'Rascunho ajustado para continuar depois.',
+  ],
+  regra_candidata: 'Submeter apenas condições excepcionais à direção.',
+})
+assert.equal(directionDraft.status, 200)
+assert.equal(directionDraft.payload.caso.status, 'em_entrevista')
+assert.equal(directionDraft.payload.caso.revisao, 4)
+assert.equal(sensitiveOpen.get('entrevista_respostas').length, 4)
+assert.equal(outbox.length, 0)
+
+const publicationAnswers = [
+  'Publicar somente após confirmação executiva.',
+  'Não se aplica a contratos já assinados.',
+  'A direção registra a revisão e o próximo responsável.',
+  'A orientação está pronta para publicação governada.',
+]
+function publicationCase(id) {
+  return new MockRecord('com_nexo_curadoria_casos', id, {
+    fingerprint: `fingerprint-${id}`,
+    revisao: 5,
+    status: 'aprovado',
+    fonte_principal: 'whatsapp_uazapi',
+    fontes: ['whatsapp_uazapi'],
+    empresa_nome: 'Cliente governado',
+    assunto_chave: 'politica_comercial',
+    titulo: 'Orientação sensível aprovada',
+    resumo_factual: 'A direção avaliou os fatos consolidados.',
+    motivo_curadoria: 'Matéria sensível sujeita à decisão executiva.',
+    regra_candidata: publicationAnswers[0],
+    entrevista_respostas: publicationAnswers,
+    entrevista_etapa: 4,
+    evidencia_contagem: 2,
+    recorrencia_contagem: 2,
+    risco_classe: 'alto',
+    alcada: 'direcao',
+    sensivel_motivos: ['politica_comercial'],
+    confianca: 'media',
+    human_review_required: true,
+    automatic_promotion_allowed: false,
+    conhecimento_status: 'pendente_publicacao',
+    decisao_observacao: 'Fundamento substantivo aprovado pela direção.',
+    validado_por: 'superadmin-1',
+  })
+}
+function pendingLegacyOutbox(id, caseId) {
+  return new MockRecord('com_nexo_curadoria_outbox', id, {
+    caso_id: caseId,
+    caso_revisao: 5,
+    acao: 'publicar',
+    status: 'aguardando_confirmacao',
+    claim_token: '',
+    superseded_by: '',
+    requested_at: '2026-10-01T15:00:00.000Z',
+  })
+}
+
+const publishCase = publicationCase('case-publication-explicit')
+const adjustCase = publicationCase('case-publication-adjust')
+const discardCase = publicationCase('case-publication-discard')
+const legacyPublish = pendingLegacyOutbox('legacy-publish', publishCase.id)
+const legacyAdjust = pendingLegacyOutbox('legacy-adjust', adjustCase.id)
+const legacyDiscard = pendingLegacyOutbox('legacy-discard', discardCase.id)
+cases.push(publishCase, adjustCase, discardCase)
+outbox.push(legacyPublish, legacyAdjust, legacyDiscard)
+
+const managerCannotPublish = invokeTransition(manager, publishCase.id, {
+  acao: 'publicar',
+  expected_revision: 5,
+  regra_candidata: publicationAnswers[0],
+  decisao_observacao: 'Tentativa sem alçada executiva.',
+  confirmacao_publicacao: true,
+})
+assert.equal(managerCannotPublish.status, 403)
+const publishWithoutConfirmation = invokeTransition(superadmin, publishCase.id, {
+  acao: 'publicar',
+  expected_revision: 5,
+  regra_candidata: publicationAnswers[0],
+  decisao_observacao: 'Confirmação ausente.',
+})
+assert.equal(publishWithoutConfirmation.status, 400)
+assert.equal(publishWithoutConfirmation.payload.error, 'CONFIRMACAO_PUBLICACAO_NECESSARIA')
+
+const explicitPublish = invokeTransition(superadmin, publishCase.id, {
+  acao: 'publicar',
+  expected_revision: 5,
+  regra_candidata: publicationAnswers[0],
+  decisao_observacao: 'Publicação confirmada pelo superadministrador.',
+  confirmacao_publicacao: true,
+})
+assert.equal(explicitPublish.status, 200)
+assert.equal(explicitPublish.payload.caso.status, 'aprovado')
+assert.equal(explicitPublish.payload.caso.conhecimento_status, 'pendente_publicacao')
+assert.equal(explicitPublish.payload.caso.revisao, 6)
+assert(explicitPublish.payload.outbox_id)
+assert.equal(legacyPublish.getString('status'), 'supersedido')
+const governedPublicationOutbox = outbox.find((row) => row.id === explicitPublish.payload.outbox_id)
+assert(governedPublicationOutbox)
+assert.equal(governedPublicationOutbox.getString('acao'), 'publicar')
+assert.equal(governedPublicationOutbox.getString('status'), 'pendente')
+assert.equal(governedPublicationOutbox.getInt('caso_revisao'), 6)
+const governedPublicationTransition = transitions.find(
+  (row) => row.id === governedPublicationOutbox.getString('decisao_id'),
+)
+assert.equal(governedPublicationTransition.get('metadados').acao, 'publicar')
+assert.equal(
+  governedPublicationOutbox.get('payload_json').approval.actor_id.includes('superadmin-1'),
+  true,
+)
+assert.equal(
+  governedPublicationOutbox.get('payload_json').rationale,
+  'Fundamento substantivo aprovado pela direção.',
+)
+const governedPublicationMetadata = governedPublicationTransition.get('metadados')
+governedPublicationTransition.set('metadados', jsonRawArray(governedPublicationMetadata))
+
+const outboxCountBeforePublicationReplay = outbox.length
+const publicationReplay = invokeTransition(superadmin, publishCase.id, {
+  acao: 'publicar',
+  expected_revision: 5,
+  regra_candidata: publicationAnswers[0],
+  decisao_observacao: 'Publicação confirmada pelo superadministrador.',
+  confirmacao_publicacao: true,
+})
+assert.equal(publicationReplay.status, 200)
+assert.equal(publicationReplay.payload.idempotent_replay, true)
+assert.equal(publicationReplay.payload.outbox_id, explicitPublish.payload.outbox_id)
+assert.equal(outbox.length, outboxCountBeforePublicationReplay)
+const publicationDivergentReplay = invokeTransition(superadmin, publishCase.id, {
+  acao: 'publicar',
+  expected_revision: 5,
+  regra_candidata: publicationAnswers[0],
+  decisao_observacao: 'Texto divergente não pode reutilizar a decisão.',
+  confirmacao_publicacao: true,
+})
+assert.equal(publicationDivergentReplay.status, 409)
+assert.equal(publicationDivergentReplay.payload.error, 'REPLAY_DIVERGENTE')
+const callsBeforeDefaultWorker = gatewayCalls.length
+const governedTransitionIndex = transitions.indexOf(governedPublicationTransition)
+transitions.splice(governedTransitionIndex, 1)
+const defaultWorkerMustIgnoreHumanPublication = invokeOutbox(superadmin)
+transitions.splice(governedTransitionIndex, 0, governedPublicationTransition)
+assert.equal(defaultWorkerMustIgnoreHumanPublication.status, 200)
+assert.equal(defaultWorkerMustIgnoreHumanPublication.payload.processados, 0)
+assert.equal(gatewayCalls.length, callsBeforeDefaultWorker)
+assert.equal(governedPublicationOutbox.getString('status'), 'pendente')
+
+const callsBeforeExplicitPublish = gatewayCalls.length
+const explicitPublishProcess = invokeOutbox(superadmin, previewAppOrigin, {
+  modo: 'publicacao_humana',
+  outbox_ids: [explicitPublish.payload.outbox_id],
+  limite: 1,
+  confirmacao_publicacao: 'PUBLICAR_ORIENTACAO_NEXO',
+})
+assert.equal(explicitPublishProcess.status, 200, JSON.stringify(explicitPublishProcess.payload))
+assert.equal(explicitPublishProcess.payload.processados, 1)
+assert.equal(explicitPublishProcess.payload.falhas, 0)
+assert.equal(gatewayCalls.length, callsBeforeExplicitPublish + 1)
+assert.equal(publishCase.getString('conhecimento_status'), 'ativo')
+const callsBeforeCommittedReplay = gatewayCalls.length
+const committedPublicationReplay = invokeOutbox(superadmin, previewAppOrigin, {
+  modo: 'publicacao_humana',
+  outbox_ids: [explicitPublish.payload.outbox_id],
+  limite: 1,
+  confirmacao_publicacao: 'PUBLICAR_ORIENTACAO_NEXO',
+})
+assert.equal(committedPublicationReplay.status, 200)
+assert.equal(committedPublicationReplay.payload.ok, true)
+assert.equal(committedPublicationReplay.payload.processados, 1)
+assert.equal(committedPublicationReplay.payload.idempotent_replay, true)
+assert.equal(gatewayCalls.length, callsBeforeCommittedReplay)
+publishCase.set('conhecimento_status', 'retirado')
+publishCase.set('revisao', 7)
+const callsBeforeHistoricalReplay = gatewayCalls.length
+const historicalCommittedReplay = invokeOutbox(superadmin, previewAppOrigin, {
+  modo: 'publicacao_humana',
+  outbox_ids: [explicitPublish.payload.outbox_id],
+  limite: 1,
+  confirmacao_publicacao: 'PUBLICAR_ORIENTACAO_NEXO',
+})
+assert.equal(historicalCommittedReplay.status, 200)
+assert.equal(historicalCommittedReplay.payload.idempotent_replay, true)
+assert.equal(historicalCommittedReplay.payload.processados, 1)
+assert.equal(gatewayCalls.length, callsBeforeHistoricalReplay)
+publishCase.set('conhecimento_status', 'ativo')
+publishCase.set('revisao', 6)
+
+const ambiguousCase = publicationCase('case-publication-ambiguous')
+cases.push(ambiguousCase)
+const ambiguousPublication = invokeTransition(superadmin, ambiguousCase.id, {
+  acao: 'publicar',
+  expected_revision: 5,
+  regra_candidata: publicationAnswers[0],
+  decisao_observacao: 'Publicação confirmada pelo superadministrador.',
+  confirmacao_publicacao: true,
+})
+assert.equal(ambiguousPublication.status, 200)
+const ambiguousOutbox = outbox.find((row) => row.id === ambiguousPublication.payload.outbox_id)
+ambiguousOutbox.set('status', 'erro')
+ambiguousOutbox.set('last_error', 'RESPOSTA_REMOTA_INDETERMINADA')
+const ambiguousTransition = transitions.find(
+  (row) => row.id === ambiguousOutbox.getString('decisao_id'),
+)
+ambiguousTransition.set('metadados', jsonRawArray(['metadados-invalidos']))
+for (const blockedAction of ['publicar', 'ajustar_publicacao', 'descartar_publicacao']) {
+  const blocked = invokeTransition(superadmin, ambiguousCase.id, {
+    acao: blockedAction,
+    expected_revision: 6,
+    regra_candidata: publicationAnswers[0],
+    decisao_observacao:
+      blockedAction === 'descartar_publicacao'
+        ? 'Descarte bloqueado enquanto o retorno remoto é indeterminado.'
+        : 'Operação bloqueada enquanto o retorno remoto é indeterminado.',
+    ...(blockedAction === 'publicar' ? { confirmacao_publicacao: true } : {}),
+  })
+  assert.equal(blocked.status, 409)
+  assert.equal(blocked.payload.error, 'PUBLICACAO_RESULTADO_INDETERMINADO')
+}
+assert.equal(ambiguousCase.getInt('revisao'), 6)
+assert.equal(ambiguousCase.getString('conhecimento_status'), 'pendente_publicacao')
+const ambiguousRetry = invokeRetry(superadmin, ambiguousOutbox.id, {
+  motivo: 'Reprocessar a mesma chave para reconciliar o retorno remoto.',
+})
+assert.equal(ambiguousRetry.status, 200)
+assert.equal(ambiguousOutbox.getString('status'), 'pendente')
+assert.match(ambiguousOutbox.getString('last_error'), /RESPOSTA_REMOTA_INDETERMINADA/)
+const blockedAfterRetry = invokeTransition(superadmin, ambiguousCase.id, {
+  acao: 'ajustar_publicacao',
+  expected_revision: 6,
+  regra_candidata: publicationAnswers[0],
+  decisao_observacao: 'Ajuste bloqueado até reconciliar o retorno remoto anterior.',
+})
+assert.equal(blockedAfterRetry.status, 409)
+assert.equal(blockedAfterRetry.payload.error, 'PUBLICACAO_RESULTADO_INDETERMINADO')
+
+const managerCannotAdjustPublication = invokeTransition(manager, adjustCase.id, {
+  acao: 'ajustar_publicacao',
+  expected_revision: 5,
+  decisao_observacao: 'Tentativa de ajuste sem alçada executiva.',
+})
+assert.equal(managerCannotAdjustPublication.status, 403)
+const managerCannotDiscardPublication = invokeTransition(manager, discardCase.id, {
+  acao: 'descartar_publicacao',
+  expected_revision: 5,
+  decisao_observacao: 'Tentativa de descarte sem alçada executiva.',
+})
+assert.equal(managerCannotDiscardPublication.status, 403)
+
+const adjustedBeforePublish = invokeTransition(superadmin, adjustCase.id, {
+  acao: 'ajustar_publicacao',
+  expected_revision: 5,
+  regra_candidata: publicationAnswers[0],
+  decisao_observacao: 'Aprovação anterior invalidada para ajuste da orientação.',
+})
+assert.equal(adjustedBeforePublish.status, 200)
+assert.equal(adjustedBeforePublish.payload.caso.status, 'em_entrevista')
+assert.equal(adjustedBeforePublish.payload.caso.conhecimento_status, 'nao_publicado')
+assert.equal(adjustedBeforePublish.payload.caso.revisao, 6)
+assert.deepEqual(adjustedBeforePublish.payload.caso.entrevista_respostas, publicationAnswers)
+assert.equal(legacyAdjust.getString('status'), 'supersedido')
+const adjustTransition = transitions.find((row) => row.getString('caso_id') === adjustCase.id)
+assert.equal(adjustTransition.get('metadados').acao, 'ajustar_publicacao')
+assert.deepEqual(adjustTransition.get('metadados').revisao_preservada, {
+  revisao: 5,
+  status: 'aprovado',
+  conhecimento_status: 'pendente_publicacao',
+  regra_candidata: publicationAnswers[0],
+  entrevista_respostas: publicationAnswers,
+  entrevista_etapa: 4,
+  decisao_observacao: 'Fundamento substantivo aprovado pela direção.',
+  validado_por: 'superadmin-1',
+  approved_at: '',
+})
+const adjustedReplay = invokeTransition(superadmin, adjustCase.id, {
+  acao: 'ajustar_publicacao',
+  expected_revision: 5,
+  regra_candidata: publicationAnswers[0],
+  decisao_observacao: 'Aprovação anterior invalidada para ajuste da orientação.',
+})
+assert.equal(adjustedReplay.status, 200)
+assert.equal(adjustedReplay.payload.idempotent_replay, true)
+assert.equal(adjustedReplay.payload.caso.revisao, 6)
+
+const discardWithoutReason = invokeTransition(superadmin, discardCase.id, {
+  acao: 'descartar_publicacao',
+  expected_revision: 5,
+  decisao_observacao: 'Curto',
+})
+assert.equal(discardWithoutReason.status, 400)
+assert.equal(discardWithoutReason.payload.error, 'JUSTIFICATIVA_DESCARTE_OBRIGATORIA')
+const discardedPublication = invokeTransition(superadmin, discardCase.id, {
+  acao: 'descartar_publicacao',
+  expected_revision: 5,
+  regra_candidata: publicationAnswers[0],
+  decisao_observacao: 'A orientação não deve integrar o conhecimento operacional.',
+})
+assert.equal(discardedPublication.status, 200)
+assert.equal(discardedPublication.payload.caso.status, 'descartado')
+assert.equal(discardedPublication.payload.caso.conhecimento_status, 'nao_publicado')
+assert.equal(discardedPublication.payload.caso.revisao, 6)
+assert.equal(legacyDiscard.getString('status'), 'supersedido')
+assert.equal(
+  transitions.find((row) => row.getString('caso_id') === discardCase.id).getString('motivo'),
+  'A orientação não deve integrar o conhecimento operacional.',
+)
+const discardedReplay = invokeTransition(superadmin, discardCase.id, {
+  acao: 'descartar_publicacao',
+  expected_revision: 5,
+  regra_candidata: publicationAnswers[0],
+  decisao_observacao: 'A orientação não deve integrar o conhecimento operacional.',
+})
+assert.equal(discardedReplay.status, 200)
+assert.equal(discardedReplay.payload.idempotent_replay, true)
+assert.equal(discardedReplay.payload.caso.status, 'descartado')
+assert.equal(
+  outbox.some(
+    (row) =>
+      (row.getString('caso_id') === adjustCase.id || row.getString('caso_id') === discardCase.id) &&
+      row.getString('status') === 'pendente',
+  ),
+  false,
+)
+
+for (let index = outbox.length - 1; index >= 0; index--) {
+  if (
+    [publishCase.id, adjustCase.id, discardCase.id, ambiguousCase.id].includes(
+      outbox[index].getString('caso_id'),
+    )
+  )
+    outbox.splice(index, 1)
+}
+for (let index = transitions.length - 1; index >= 0; index--) {
+  if (
+    [publishCase.id, adjustCase.id, discardCase.id, ambiguousCase.id].includes(
+      transitions[index].getString('caso_id'),
+    )
+  )
+    transitions.splice(index, 1)
+}
+gatewayCalls.splice(callsBeforeExplicitPublish)
+
 const draft = invokeTransition(manager, 'case-management', {
   acao: 'salvar_rascunho',
   expected_revision: 1,
@@ -817,7 +1355,7 @@ assert.equal(approved.payload.caso.conhecimento_status, 'pendente_publicacao')
 assert.equal(cases[0].getInt('revisao'), 3)
 assert.equal(outbox.length, 1)
 assert.equal(outbox[0].getString('acao'), 'publicar')
-assert.equal(outbox[0].getString('status'), 'pendente')
+assert.equal(outbox[0].getString('status'), 'aguardando_confirmacao')
 assert.equal(outbox[0].getInt('caso_revisao'), 3)
 assert.equal(outbox[0].get('payload_json').regra, 'Preparar um resumo objetivo antes da reunião.')
 assert.equal('evidencia_hashes' in outbox[0].get('payload_json'), false)
@@ -844,6 +1382,8 @@ assert.equal(
   'hash persistido deve cobrir o payload canônico recursivo',
 )
 
+// Simula somente uma linha legada já confirmada para exercitar o worker histórico.
+outbox[0].set('status', 'pendente')
 const routingOutboxSnapshot = { ...outbox[0].values }
 const routingCaseSnapshot = { ...caseManagement.values }
 const routingCallsStart = gatewayCalls.length
@@ -1212,6 +1752,7 @@ assert.equal(backedOff.payload.processados, 0)
 assert.equal(backedOff.payload.em_backoff, 1)
 assert.equal(gatewayCalls.length, gatewayCallsAfterFailure)
 
+const auditsBeforeOperationalRetry = collections.com_nexo_curadoria_outbox_auditoria.length
 assert.equal(invokeRetry(manager, outbox[1].id, { motivo: 'retry sem alçada' }).status, 403)
 const retried = invokeRetry(superadmin, outbox[1].id, {
   motivo: 'Gateway restabelecido e incidente registrado.',
@@ -1219,9 +1760,12 @@ const retried = invokeRetry(superadmin, outbox[1].id, {
 assert.equal(retried.status, 200)
 assert.equal(outbox[1].getString('status'), 'pendente')
 assert.equal(outbox[1].getInt('tentativas_ciclo'), 0)
-assert.equal(collections.com_nexo_curadoria_outbox_auditoria.length, 1)
 assert.equal(
-  collections.com_nexo_curadoria_outbox_auditoria[0].getString('motivo'),
+  collections.com_nexo_curadoria_outbox_auditoria.length,
+  auditsBeforeOperationalRetry + 1,
+)
+assert.equal(
+  collections.com_nexo_curadoria_outbox_auditoria.at(-1).getString('motivo'),
   'Gateway restabelecido e incidente registrado.',
 )
 gatewayMode = 'success'

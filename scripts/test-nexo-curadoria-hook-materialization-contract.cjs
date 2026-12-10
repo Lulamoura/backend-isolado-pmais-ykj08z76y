@@ -79,13 +79,13 @@ for (const route of routes) {
 
 assert.equal(
   occurrences(establishedHook, 'function nexoCuradoriaCasosPerfil(e)'),
-  4,
-  'as quatro rotas autenticadas devem materializar o helper de autorização localmente',
+  5,
+  'as quatro rotas autenticadas e o worker de outbox devem materializar o helper de autorização localmente',
 )
 assert.equal(
   occurrences(establishedHook, "$app.findRecordById('users', authActorId)"),
-  4,
-  'cada helper local deve validar o ator pelo registro canônico em users',
+  5,
+  'cada helper materializado deve validar o ator pelo registro canônico em users',
 )
 assert.equal(
   occurrences(establishedHook, 'actor.collection'),
@@ -463,6 +463,21 @@ assert(
   processorCallback.indexOf("set('payload_hash', payloadHash)") <
     processorCallback.indexOf('var response = $http.send'),
   'reparo legado deve persistir o hash canônico antes do HTTP',
+)
+assert.match(
+  processorCallback,
+  /executionScopeOutbox === 'publicacao_humana'[\s\S]*committedHumanOutbox[\s\S]*scopedOutboxCaseMap\[committedHumanOutbox\.id\]\s*=\s*nexoCuradoriaCasosTexto\(\s*committedHumanOutbox,\s*'caso_id',?\s*\)[\s\S]*outboxPublicacaoHumanaValido/,
+  'publicação humana deve vincular a outbox solicitada ao caso autoritativo antes de validar o escopo',
+)
+assert.match(
+  processorCallback,
+  /var decisionHumanMetadata\s*=\s*nexoCuradoriaCasosObjeto\(\s*decisionHuman,\s*'metadados',?\s*\)\s*\|\|\s*\{\}/,
+  'publicação humana deve decodificar metadados JSONRaw da decisão no PocketBase 0.36',
+)
+assert.doesNotMatch(
+  establishedHook,
+  /\.get\('metadados'\)/,
+  'metadados de decisão não podem ser lidos sem decodificação JSONRaw no PocketBase 0.36',
 )
 
 console.log('Curadoria hook materialization contract: PASS')

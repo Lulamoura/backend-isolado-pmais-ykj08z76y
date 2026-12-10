@@ -722,6 +722,7 @@ export default function Propostas() {
               : item.negocio.etapa === 'negociacao'
                 ? 'Proposta em negociação'
                 : 'Proposta em produção'
+            const idActiveCampaign = item.contexto.external_id?.trim()
             return (
               <Card
                 key={item.negocio.id}
@@ -739,6 +740,11 @@ export default function Propostas() {
                       <CardDescription className="text-xs text-slate-500">
                         {rotuloEtapaComercial(item.negocio.etapa)}
                       </CardDescription>
+                      {idActiveCampaign && /^[0-9]+$/.test(idActiveCampaign) && (
+                        <p className="mt-1 text-xs font-medium text-slate-600">
+                          ID ActiveCampaign: {idActiveCampaign}
+                        </p>
+                      )}
                     </div>
                     <div className="flex flex-col items-end gap-1.5">
                       <Badge
