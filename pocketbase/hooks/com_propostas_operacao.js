@@ -13911,3 +13911,77 @@
     }
   })
 })()
+
+;(function () {
+  // No outbound request: the JSVM HTTP client cannot prevent credential-bearing redirects.
+  routerAdd('GET', '/backend/v1/nexo/curadoria/diagnostico-autenticacao-producao', function (e) {
+    e.response.header().set('Cache-Control', 'no-store')
+    var now = Math.floor(Date.now() / 1000)
+    // Temporary diagnostic: closes at 2026-12-15T12:30:15Z, independent of redeployment.
+    if (e.request.method !== 'GET' || now >= 1797337815)
+      return e.json(404, { ok: false, code: 'DIAGNOSTICO_INDISPONIVEL' })
+    var denied = { ok: false, code: 'DIAGNOSTICO_NAO_AUTORIZADO' }
+    if (
+      e.request.header.get('Origin') !== 'https://comercial.pmaisservicos.com.br' ||
+      !e.auth ||
+      e.auth.collection().name !== 'users'
+    )
+      return e.json(403, denied)
+    try {
+      var actor = $app.findRecordById('users', e.auth.id)
+      if (!actor.getBool('ativo_comercial')) return e.json(403, denied)
+      var perfil = $app.findRecordById('com_perfis', actor.getString('perfil_id'))
+      if (!perfil.getBool('ativo') || perfil.getString('slug') !== 'superadministrador')
+        return e.json(403, denied)
+    } catch (_) {
+      return e.json(403, denied)
+    }
+    var ts = e.request.header.get('X-PMais-Probe-Timestamp')
+    var nonce = e.request.header.get('X-PMais-Probe-Nonce')
+    var proof = e.request.header.get('X-PMais-Probe-Proof')
+    if (
+      !/^\d{10}$/.test(ts) ||
+      Math.abs(now - Number(ts)) > 90 ||
+      !/^[a-f0-9]{48}$/.test(nonce) ||
+      !/^[a-f0-9]{64}$/.test(proof)
+    )
+      return e.json(400, { ok: false, code: 'DESAFIO_INVALIDO' })
+    function secretValue(name) {
+      try {
+        return $secrets.get(name) || ''
+      } catch (_) {
+        try {
+          return $os.getenv(name) || ''
+        } catch (_) {
+          return ''
+        }
+      }
+    }
+    try {
+      var values = [
+        secretValue('PMAIS_CURADORIA_PROD_GATEWAY_URL'),
+        secretValue('PMAIS_CURADORIA_PROD_AUTOMATIC_API_KEY'),
+        secretValue('PMAIS_CURADORIA_PROD_AUTOMATIC_HMAC_SECRET'),
+        secretValue('PMAIS_CURADORIA_PROD_AUTOMATIC_POLICY_SECRET'),
+        secretValue('PMAIS_CURADORIA_PROD_AUTOMATIC_AGENT_ID'),
+      ]
+      if (
+        values[0] !== 'https://agents.pmaisservicos.com.br' ||
+        !values[1] ||
+        !values[2] ||
+        !values[3] ||
+        values[4] !== 'nexo-curadoria-automatico'
+      )
+        return e.json(503, { ok: false, code: 'PRODUCTION_CONFIG_INDISPONIVEL' })
+      var expected = $security.hs256(
+        'pmais:nexo:curadoria:production:config-match:v1.' + ts + '.' + nonce,
+        JSON.stringify(values),
+      )
+      if (!$security.equal(proof, expected))
+        return e.json(409, { ok: false, code: 'PRODUCTION_CONFIG_DIVERGENTE' })
+      return e.json(200, { ok: true, code: 'PRODUCTION_CONFIG_MATCH' })
+    } catch (_) {
+      return e.json(503, { ok: false, code: 'PRODUCTION_CONFIG_INDISPONIVEL' })
+    }
+  })
+})()
