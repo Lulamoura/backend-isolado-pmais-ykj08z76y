@@ -129,3 +129,67 @@ routerAdd(
   },
   $apis.requireAuth('users'),
 )
+
+// Leitura técnica temporária da Curadoria. Não aceita sessão humana nem lê o CRM.
+routerAdd('GET', '/backend/v1/nexo/curadoria/qualificacao-preview/{id}', function (e) {
+  e.response.header().set('Cache-Control', 'no-store')
+  function erro(status, code) { return e.json(status, { error: code }) }
+  function asIso(value) {
+    if (!/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(value)) return null
+    var input = value.replace(' ', 'T')
+    var time = Date.parse(input)
+    if (!Number.isFinite(time)) return null
+    var iso = new Date(time).toISOString()
+    return iso.slice(0, 19) === input.slice(0, 19) ? iso : null
+  }
+  var id = e.request.pathValue('id')
+  if (!/^[a-z0-9]{15}$/.test(id) || e.request.url.rawQuery || e.request.header.get('Authorization'))
+    return erro(400, 'QUALIFICACAO_REQUISICAO_INVALIDA')
+  var time = e.request.header.get('X-Nexo-Qualificacao-Time')
+  var sig = e.request.header.get('X-Nexo-Qualificacao-Signature')
+  var now = Date.now()
+  if (!/^\d{13}$/.test(time) || Math.abs(now - Number(time)) > 60000 || !/^[a-f0-9]{64}$/.test(sig))
+    return erro(401, 'QUALIFICACAO_ASSINATURA_EXIGIDA')
+  var secret, scope, expiry
+  try {
+    secret = String($secrets.get('NEXO_QUALIFICACAO_PREVIEW_HMAC') || '')
+    scope = String($secrets.get('NEXO_QUALIFICACAO_PREVIEW_IDS') || '')
+    expiry = String($secrets.get('NEXO_QUALIFICACAO_PREVIEW_ATE_MS') || '')
+  } catch (_) { return erro(503, 'QUALIFICACAO_PREVIEW_INDISPONIVEL') }
+  if (!/^[a-f0-9]{64}$/.test(secret) || !/^[a-z0-9]{15}$/.test(scope) ||
+      !/^\d{13}$/.test(expiry) || Number(expiry) <= now || Number(expiry) - now > 86400000)
+    return erro(503, 'QUALIFICACAO_PREVIEW_INDISPONIVEL')
+  var signed = 'nexo-qualificacao-preview-v1\nGET\n/backend/v1/nexo/curadoria/qualificacao-preview/' + id + '\n' + time
+  if (!$security.equal(sig, $security.hs256(signed, secret)))
+    return erro(401, 'QUALIFICACAO_ASSINATURA_EXIGIDA')
+  if (scope !== id) return erro(403, 'QUALIFICACAO_FORA_DO_RECORTE')
+  try {
+    var deal = $app.findRecordById('com_negocios', id)
+    if (deal.getBool('inativo') || deal.getString('resultado') || deal.getString('status') !== '' ||
+        ['producao_proposta', 'negociacao'].indexOf(deal.getString('etapa')) < 0)
+      return erro(403, 'QUALIFICACAO_FORA_DO_RECORTE')
+    var links = $app.findRecordsByFilter('com_vinculos_externos',
+      "record_id = {:id} && sistema_origem = 'activecampaign' && external_type = 'business' && collection_name = 'com_negocios'",
+      'id', 2, 0, { id: id })
+    var externalDealId = links.length === 1 ? links[0].getString('external_id') : ''
+    if (!/^[1-9][0-9]{0,9}$/.test(externalDealId) || Number(externalDealId) > 2147483647)
+      return erro(422, 'QUALIFICACAO_EVIDENCIA_INCONCLUSIVA')
+    var proposals = $app.findRecordsByFilter('com_propostas', 'negocio_id = {:id}', 'id', 2, 0, { id: id })
+    if (proposals.length !== 1) return erro(422, 'QUALIFICACAO_EVIDENCIA_INCONCLUSIVA')
+    var sends = $app.findRecordsByFilter('com_proposta_envios', "proposta_id = {:id} && estado = 'enviado'", 'enviado_em,id', 1, 0, { id: proposals[0].id })
+    var first = sends.length === 1 && asIso(sends[0].getString('enviado_em'))
+    if (!first || Date.parse(first) > now) return erro(422, 'QUALIFICACAO_EVIDENCIA_INCONCLUSIVA')
+    var notes = $app.findRecordsByFilter('com_notas_negocio', "negocio_id = {:id} && origem = 'activecampaign'", 'id', 101, 0, { id: id })
+    if (notes.length > 100) return erro(422, 'QUALIFICACAO_EVIDENCIA_INCONCLUSIVA')
+    var output = [], seen = {}
+    for (var i = 0; i < notes.length; i++) {
+      var ext = notes[i].getString('external_id'), c = asIso(notes[i].getString('criada_em')), r = asIso(notes[i].getString('alterada_em'))
+      if (!/^[0-9]{1,16}$/.test(ext) || !c || !r || r < c || Date.parse(r) > now || seen[ext])
+        return erro(422, 'QUALIFICACAO_EVIDENCIA_INCONCLUSIVA')
+      seen[ext] = true
+      output.push({ external_note_id: ext, created_at: c, revision_at: r })
+    }
+    return e.json(200, { contract: 'nexo_qualificacao_preview_v1', read_only: true,
+      source_deal_id: externalDealId, first_send_at: first, mirror_notes: output, source_revision_verified: false })
+  } catch (_) { return erro(422, 'QUALIFICACAO_EVIDENCIA_INCONCLUSIVA') }
+})
