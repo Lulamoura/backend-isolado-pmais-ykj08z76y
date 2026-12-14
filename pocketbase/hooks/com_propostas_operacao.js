@@ -4830,7 +4830,7 @@
       try {
         raw = valor(record, field)
       } catch (_) {}
-      if (Array.isArray(raw)) return null
+      // PocketBase may expose a JSON object as array-shaped bytes; validate the decoded value.
       var decoded = null
       var rawText = texto(record, field)
       if (rawText) {
@@ -7066,7 +7066,7 @@
           try {
             raw = valor(record, field)
           } catch (_) {}
-          if (Array.isArray(raw)) return null
+          // PocketBase may expose a JSON object as array-shaped bytes; validate the decoded value.
           var decoded = null
           var rawText = texto(record, field)
           if (rawText) {
