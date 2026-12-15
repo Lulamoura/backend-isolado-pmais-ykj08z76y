@@ -1889,7 +1889,7 @@ routerAdd('POST', '/backend/v1/nexo/consulta-app', (e) => {
       mensagensRows = $app.findRecordsByFilter(
         'com_whatsapp_mensagens',
         filtroMsg,
-        '-message_at,-created',
+        '-message_at,-received_at,-id',
         limite,
         0,
       )
