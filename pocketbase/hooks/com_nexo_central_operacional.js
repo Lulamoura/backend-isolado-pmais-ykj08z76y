@@ -2332,13 +2332,17 @@ routerAdd('POST', '/backend/v1/nexo/consulta-app', (e) => {
 routerAdd(
   'GET',
   '/backend/v1/nexo/piloto-comercial/whatsapp/lote',
-  (e) => e.noContent(503),
+  (e) => {
+    e.response.header().set('X-Nexo-Pilot-Revision', 'locator-v1')
+    return e.noContent(503)
+  },
   new Middleware((e) => {
     const path = '/backend/v1/nexo/piloto-comercial/whatsapp/lote'
     const day = 86400
     const maxScan = 1200
     const req = e.request
     e.response.header().set('Cache-Control', 'no-store')
+    e.response.header().set('X-Nexo-Pilot-Revision', 'locator-v1')
     const invalid = () => e.noContent(400)
     const deny = () => e.noContent(401)
     const unavailable = () => e.noContent(503)
@@ -2394,7 +2398,7 @@ routerAdd(
       const stamp = (n) => new Date(n * 1000).toISOString().replace('T', ' ')
       const rowCap = Math.min(120, maxScan - offset)
       const rows = arrayOf(new DynamicModel({
-        row_id: '', business_id: '', moment: '', direction: '', disposition: '', texto: '', reason: 0,
+        row_id: '', business_id: '', moment: '', direction: '', disposition: '', texto: '', reason: 0, external_id: '',
       }))
 
       // One statement/snapshot. Capture drives the page; ledger team is never authority.
@@ -2487,12 +2491,27 @@ routerAdd(
           CASE WHEN disposition = 'eligible' THEN d.direcao ELSE '' END AS direction, disposition, d.reason,
           CASE WHEN disposition = 'eligible' AND typeof(src.texto) = 'text'
             AND length(CAST(src.texto AS BLOB)) BETWEEN 1 AND 512 AND instr(src.texto, char(0)) = 0
-            THEN src.texto ELSE '' END AS texto
+            THEN src.texto ELSE '' END AS texto,
+          -- Match the reviewer lookup in reverse, without a collection filter.
+          CASE WHEN disposition = 'eligible' THEN coalesce((
+            SELECT max(v.external_id) FROM com_vinculos_externos v
+            WHERE v.collection_name = 'com_negocios' AND v.record_id = d.business_id
+              AND v.sistema_origem = 'activecampaign' AND v.external_type = 'business'
+              AND typeof(v.external_id) = 'text' AND length(v.external_id) BETWEEN 1 AND 20
+              AND instr(v.external_id, char(0)) = 0 AND v.external_id GLOB '[1-9]*'
+              AND v.external_id NOT GLOB '*[^0-9]*'
+            HAVING count(*) = 1 AND max((
+              SELECT count(*) FROM com_vinculos_externos r
+              WHERE r.sistema_origem = 'activecampaign' AND r.external_type = 'business'
+                AND r.external_id = v.external_id
+            )) = 1
+          ), '') ELSE '' END AS external_id
         FROM decisions d LEFT JOIN com_whatsapp_mensagens src ON src.id = d.id AND d.disposition = 'eligible'
         ORDER BY d.message_at, d.id
       `).bind({ start: stamp(from), end: stamp(to), limit: rowCap + 1, offset }).all(rows)
 
       const groups = []
+      const locators = []
       const seen = Object.create(null)
       // Scope-specific pseudonyms, stable across pages in this grant only.
       const ref = (kind, id) => $security.hs256(['nexo-whatsapp-piloto-ref-v1', scope, kind, id].join('\n'), key)
@@ -2545,6 +2564,9 @@ routerAdd(
           if (fresh) groups.pop()
           break
         }
+        if (fresh && typeof row.external_id === 'string' && /^[1-9][0-9]{0,19}$/.test(row.external_id)) {
+          locators.push(group.ref + ':' + row.external_id)
+        }
       }
       const output = JSON.stringify(envelope(scanned))
       if (bytes(output) > maxBytes) return unavailable()
@@ -2570,6 +2592,7 @@ routerAdd(
         return e.noContent(204)
       }
       e.response.header().set('Content-Type', 'application/json; charset=utf-8')
+      if (locators.length) e.response.header().set('X-Nexo-App-Locators', locators.sort().join(','))
       return e.string(200, output)
     } catch (_) { return unavailable() }
   }, -100000),
