@@ -2450,11 +2450,12 @@ routerAdd(
                 AND l.origin = CASE WHEN m.direcao = 'recebida' THEN 'cliente_ou_contato' ELSE 'operadora_comercial' END
                 THEN CASE
                   WHEN l.unsafe = 0 THEN 0
-                  -- Prior guards ruled out non-text types and persisted media. Inspect text in SQL only.
+                  -- Uazapi can label text as media in the ledger. Require compatible source types,
+                  -- no stored media (above) and real bounded text, without updating the ledger.
                   WHEN l.media_kind = 1 AND EXISTS (SELECT 1 FROM com_whatsapp_mensagens s
                     WHERE s.id = m.id AND typeof(s.texto) = 'text'
                       AND length(CAST(s.texto AS BLOB)) BETWEEN 1 AND 512 AND instr(s.texto, char(0)) = 0
-                      AND trim(s.texto, char(9,10,11,12,13,32)) <> '') THEN 7
+                      AND trim(s.texto, char(9,10,11,12,13,32)) <> '') THEN 0
                   ELSE 6 END
               ELSE 6
             END AS reason
