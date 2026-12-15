@@ -2327,3 +2327,218 @@ routerAdd('POST', '/backend/v1/nexo/consulta-app', (e) => {
 
   return resposta(tipo, { resumo: resumo, itens: itens })
 })
+
+// Leitura restrita do piloto assistido, separada das rotas operacionais de consulta.
+routerAdd(
+  'GET',
+  '/backend/v1/nexo/piloto-comercial/whatsapp/lote',
+  (e) => e.noContent(503),
+  new Middleware((e) => {
+    const path = '/backend/v1/nexo/piloto-comercial/whatsapp/lote'
+    const day = 86400
+    const maxScan = 1200
+    const req = e.request
+    e.response.header().set('Cache-Control', 'no-store')
+    const invalid = () => e.noContent(400)
+    const deny = () => e.noContent(401)
+    const unavailable = () => e.noContent(503)
+    const epoch = /^[1-9][0-9]{9}$/
+    const hex = /^[0-9a-f]{64}$/
+
+    try {
+      if (req.method !== 'GET' || req.requestURI !== path || req.contentLength !== 0 ||
+          (req.transferEncoding && req.transferEncoding.length)) return invalid()
+      const values = (name) => req.header.values(name)
+      if (['Authorization', 'Cookie', 'X-Nexo-Business', 'X-HTTP-Method-Override',
+        'X-Method-Override', 'X-HTTP-Method'].some(name => values(name).length)) return deny()
+      const timestamps = values('X-Nexo-Timestamp')
+      const signatures = values('X-Nexo-Signature')
+      const starts = values('X-Nexo-From')
+      const ends = values('X-Nexo-To')
+      const offsets = values('X-Nexo-Offset')
+      if (timestamps.length !== 1 || signatures.length !== 1 || !epoch.test(timestamps[0]) ||
+          !hex.test(signatures[0])) return deny()
+      const now = Math.floor(Date.now() / 1000)
+      if (Math.abs(now - Number(timestamps[0])) > 60) return deny()
+      const explicit = starts.length !== 0 || ends.length !== 0
+      if ((explicit && (starts.length !== 1 || ends.length !== 1 || !epoch.test(starts[0]) ||
+          !epoch.test(ends[0]))) || (offsets.length && (!explicit || offsets.length !== 1 ||
+          !/^(0|[1-9][0-9]{0,3})$/.test(offsets[0])))) return invalid()
+
+      const key = $secrets.get('NEXO_WHATSAPP_PILOTO_CONTEXT_KEY')
+      const scope = $secrets.get('NEXO_WHATSAPP_PILOTO_SCOPE')
+      if (typeof key !== 'string' || !hex.test(key) || typeof scope !== 'string') return unavailable()
+      const grant = /^([1-9][0-9]{9}):([1-9][0-9]{9})$/.exec(scope)
+      if (!grant || Number(grant[1]) > now || Number(grant[2]) <= now ||
+          Number(grant[2]) - Number(grant[1]) > 7 * day) return unavailable()
+      const wire = ['nexo-whatsapp-piloto-contextual-v1', 'GET', path, scope, timestamps[0],
+        starts[0] || '', ends[0] || '', offsets[0] || ''].join('\n')
+      if (!$security.equal($security.hs256(wire, key), signatures[0])) return deny()
+
+      const previousWeekday = (at) => {
+        let start = Math.floor((at - 10800) / day) * day + 10800 - day
+        while ([0, 6].indexOf(new Date((start - 10800) * 1000).getUTCDay()) >= 0) start -= day
+        return start
+      }
+      // Do not let a valid signature move the pilot into older data.
+      const earliest = previousWeekday(Number(grant[1]))
+      let from = Number(starts[0])
+      let to = Number(ends[0])
+      if (!explicit) {
+        from = previousWeekday(now)
+        to = from + day
+      }
+      const offset = Number(offsets[0] || 0)
+      if (from < earliest || from < now - 4 * day || to > now || to <= from || to - from > day || offset >= maxScan)
+        return invalid()
+      const stamp = (n) => new Date(n * 1000).toISOString().replace('T', ' ')
+      const rowCap = Math.min(120, maxScan - offset)
+      const rows = arrayOf(new DynamicModel({
+        row_id: '', business_id: '', moment: '', direction: '', disposition: '', texto: '',
+      }))
+
+      // One statement/snapshot. Capture drives the page; ledger team is never authority.
+      // Ledger, when trustworthy, corroborates older turns; contradictory evidence vetoes.
+      $app.db().newQuery(`
+        WITH page AS (
+          SELECT id, provider, instance_name, owner, message_id, chat_id, evento_id,
+                 message_at, received_at, direcao, message_type, media_type
+          FROM com_whatsapp_mensagens
+          WHERE provider = 'uazapi' AND is_group = 0 AND status = 'capturada'
+            AND message_at >= {:start} AND message_at < {:end}
+          ORDER BY message_at, id LIMIT {:limit} OFFSET {:offset}
+        ), event_use AS (
+          SELECT evento_id, count(*) AS n FROM com_whatsapp_mensagens
+          WHERE evento_id <> '' AND evento_id IN (SELECT evento_id FROM page)
+          GROUP BY evento_id
+        ), ledger AS (
+          SELECT evidencia_ref, occurred_at, count(*) AS n,
+            max(coalesce(negocio_id, '')) AS business_id,
+            max(coalesce(equipe_id, '')) AS team_id,
+            max(coalesce(origem, '')) AS origin,
+            max(CASE WHEN status IN ('novo', 'promovido') AND retencao = 'operacional'
+              AND tipo_evento = 'mensagem' THEN 0 ELSE 1 END) AS unsafe
+          FROM com_ledger_comercial
+          WHERE fonte = 'whatsapp_uazapi' AND occurred_at >= {:start} AND occurred_at < {:end}
+            AND evidencia_ref IN (SELECT evento_id FROM page)
+          GROUP BY evidencia_ref, occurred_at
+        ), decisions AS (
+          SELECT m.id, b.id AS business_id, m.message_at, m.direcao,
+            CASE
+              WHEN v.id IS NULL OR b.id IS NULL OR t.id IS NULL THEN 'pending'
+              WHEN t.slug IS NOT 'comercial' OR t.ativo IS NOT 1 THEN 'outside'
+              WHEN w.id IS NULL OR event_use.n IS NOT 1 OR coalesce(m.message_id, '') = ''
+                OR coalesce(m.chat_id, '') = '' OR coalesce(m.owner, '') = ''
+                OR coalesce(m.instance_name, '') = '' OR coalesce(m.direcao, '') NOT IN ('recebida','enviada_operadora')
+                OR strftime('%Y-%m-%d %H:%M:%fZ', m.message_at) IS NOT m.message_at
+                OR strftime('%Y-%m-%d %H:%M:%fZ', m.received_at) IS NOT m.received_at
+                OR coalesce(m.received_at, '') = ''
+                OR EXISTS (SELECT 1 FROM com_whatsapp_mensagens a WHERE a.id <> m.id
+                  AND a.message_id = m.message_id AND a.provider = m.provider
+                  AND a.instance_name = m.instance_name AND a.owner = m.owner) THEN 'pending'
+              WHEN coalesce(lower(m.message_type), '') NOT IN ('text','conversation','extendedtextmessage')
+                OR coalesce(lower(m.media_type), '?') NOT IN ('','text','conversation')
+                OR coalesce(lower(w.media_type), '?') NOT IN ('','text','conversation')
+                OR EXISTS (SELECT 1 FROM com_whatsapp_midias x WHERE x.message_id = m.message_id
+                  AND x.provider = m.provider AND x.instance_name = m.instance_name
+                  AND x.owner = m.owner) THEN 'unsupported'
+              -- The captured ledger, not a mutable link timestamp, attests business/team at ingestion.
+              WHEN l.n = 1 AND l.unsafe = 0 AND l.business_id = b.id AND l.team_id = t.id
+                AND l.origin = CASE WHEN m.direcao = 'recebida' THEN 'cliente_ou_contato' ELSE 'operadora_comercial' END
+                THEN 'eligible'
+              ELSE 'pending'
+            END AS disposition
+          FROM page m
+          LEFT JOIN event_use ON event_use.evento_id = m.evento_id
+          LEFT JOIN com_whatsapp_eventos w ON w.id = m.evento_id AND w.provider = m.provider
+            AND w.instance_name = m.instance_name AND w.owner = m.owner AND w.message_id = m.message_id
+            AND w.event_type = 'messages' AND w.status = 'recebido' AND w.is_group = 0
+            AND w.received_at = m.received_at AND w.from_me = (m.direcao = 'enviada_operadora')
+          LEFT JOIN com_whatsapp_vinculos v ON v.provider = m.provider AND v.instance_name = m.instance_name
+            AND v.owner = m.owner AND v.chat_id = m.chat_id
+            AND v.status IN ('vinculado_manual','vinculado_automatico','vinculado')
+            AND CASE WHEN json_valid(v.negocio_ids) THEN json_type(v.negocio_ids) = 'array'
+              AND json_array_length(v.negocio_ids) = 1
+              AND json_extract(v.negocio_ids, '$[0]') = v.negocio_id ELSE 0 END
+            AND NOT EXISTS (SELECT 1 FROM com_whatsapp_vinculos a WHERE a.id <> v.id
+              AND a.provider = m.provider AND a.instance_name = m.instance_name
+              AND a.owner = m.owner AND a.chat_id = m.chat_id)
+          LEFT JOIN com_negocios b ON b.id = v.negocio_id AND b.id <> ''
+          LEFT JOIN com_equipes t ON t.id = b.equipe_id
+          LEFT JOIN ledger l ON l.evidencia_ref = w.id AND l.occurred_at = m.message_at
+        )
+        SELECT d.id AS row_id, CASE WHEN disposition = 'eligible' THEN business_id ELSE '' END AS business_id,
+          CASE WHEN disposition = 'eligible' THEN d.message_at ELSE '' END AS moment,
+          CASE WHEN disposition = 'eligible' THEN d.direcao ELSE '' END AS direction, disposition,
+          CASE WHEN disposition = 'eligible' AND typeof(src.texto) = 'text'
+            AND length(CAST(src.texto AS BLOB)) BETWEEN 1 AND 512 AND instr(src.texto, char(0)) = 0
+            THEN src.texto ELSE '' END AS texto
+        FROM decisions d LEFT JOIN com_whatsapp_mensagens src ON src.id = d.id AND d.disposition = 'eligible'
+        ORDER BY d.message_at, d.id
+      `).bind({ start: stamp(from), end: stamp(to), limit: rowCap + 1, offset }).all(rows)
+
+      const groups = []
+      const seen = Object.create(null)
+      // Scope-specific pseudonyms, stable across pages in this grant only.
+      const ref = (kind, id) => $security.hs256(['nexo-whatsapp-piloto-ref-v1', scope, kind, id].join('\n'), key)
+      let scanned = 0
+      let pending = 0
+      let omitted = 0
+      const bytes = (s) => encodeURIComponent(s).replace(/%[A-Fa-f0-9]{2}/g, 'x').length
+      const maxBytes = 8192
+      const envelope = (count) => {
+        const more = count < rows.length
+        const next = offset + count
+        return { contract: 'nexo_whatsapp_piloto_contextual_v1', window: { from, to }, coverage: 'partial',
+          page: { offset, scanned: count, pending, omitted,
+            status: !more ? 'end_of_scan' : (next >= maxScan ? 'scan_cap' : 'more'),
+            next_offset: more && next < maxScan ? next : null }, groups }
+      }
+      for (; scanned < Math.min(rows.length, rowCap); scanned++) {
+        const row = rows[scanned]
+        if (row.disposition === 'outside') continue
+        if (row.disposition === 'pending' || row.disposition === 'unsupported') { pending++; continue }
+        if (row.disposition !== 'eligible') return unavailable()
+        if (!row.business_id || !row.row_id || !row.moment ||
+            (row.direction !== 'recebida' && row.direction !== 'enviada_operadora')) return unavailable()
+        const text = row.texto
+        // Reject the whole turn rather than redact or clip it. Pattern checks are defense in depth only.
+        let short = false
+        if (typeof text === 'string' && text.length <= 512 && text.trim() &&
+            !/[\x00-\x09\x0b-\x1f\x7f-\x9f\ufffd\u202a-\u202e\u2066-\u2069]|https?:\/\/|www\.|\b(?:password|senha|api[_ -]?key|token|secret|segredo)\s*[:=]|\bbearer\s+|-----BEGIN /i.test(text)) {
+          try { short = bytes(text) <= 512 } catch (_) { /* invalid Unicode */ }
+        }
+        if (!short) { omitted++; continue }
+        let group = seen[row.business_id]
+        const fresh = !group
+        if (fresh) {
+          if (groups.length === 3) break
+          group = { ref: ref('business', row.business_id), turns: [] }
+          seen[row.business_id] = group
+          groups.push(group)
+        }
+        if (group.turns.length === 8) break
+        group.turns.push({
+          ref: ref('turn', row.row_id),
+          at: row.moment.replace(' ', 'T'),
+          role: row.direction === 'recebida' ? 'cliente' : 'operadora',
+          text,
+        })
+        // Keep a little room for aggregate counters/status as the scan advances.
+        if (bytes(JSON.stringify(envelope(scanned + 1))) > maxBytes - 64) {
+          group.turns.pop()
+          if (fresh) groups.pop()
+          break
+        }
+      }
+      const output = JSON.stringify(envelope(scanned))
+      if (bytes(output) > maxBytes) return unavailable()
+      if (Date.now() >= Number(grant[2]) * 1000) return unavailable()
+      // No payload when the page offered no context and had denied/unverified rows.
+      // 204 is a lacuna, not an end-of-scan or a permission to fall back.
+      if (groups.length === 0 && scanned > omitted) return e.noContent(204)
+      e.response.header().set('Content-Type', 'application/json; charset=utf-8')
+      return e.string(200, output)
+    } catch (_) { return unavailable() }
+  }, -100000),
+)
