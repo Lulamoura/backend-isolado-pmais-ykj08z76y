@@ -2333,7 +2333,7 @@ routerAdd(
   'GET',
   '/backend/v1/nexo/piloto-comercial/whatsapp/lote',
   (e) => {
-    e.response.header().set('X-Nexo-Pilot-Revision', 'locator-v1')
+    e.response.header().set('X-Nexo-Pilot-Revision', 'locator-v2')
     return e.noContent(503)
   },
   new Middleware((e) => {
@@ -2342,7 +2342,7 @@ routerAdd(
     const maxScan = 1200
     const req = e.request
     e.response.header().set('Cache-Control', 'no-store')
-    e.response.header().set('X-Nexo-Pilot-Revision', 'locator-v1')
+    e.response.header().set('X-Nexo-Pilot-Revision', 'locator-v2')
     const invalid = () => e.noContent(400)
     const deny = () => e.noContent(401)
     const unavailable = () => e.noContent(503)
@@ -2372,20 +2372,25 @@ routerAdd(
       const key = $secrets.get('NEXO_WHATSAPP_PILOTO_CONTEXT_KEY')
       const scope = $secrets.get('NEXO_WHATSAPP_PILOTO_SCOPE')
       if (typeof key !== 'string' || !hex.test(key) || typeof scope !== 'string') return unavailable()
-      const grant = /^([1-9][0-9]{9}):([1-9][0-9]{9})$/.exec(scope)
-      if (!grant || Number(grant[1]) > now || Number(grant[2]) <= now ||
-          Number(grant[2]) - Number(grant[1]) > 7 * day) return unavailable()
+      const grant = /^([1-9][0-9]{9}):(0|[1-9][0-9]{9})$/.exec(scope)
+      if (!grant) return unavailable()
+      const grantStart = Number(grant[1])
+      const grantEnd = Number(grant[2])
+      const persistent = grantEnd === 0
+      if (grantStart > now || (!persistent && (grantEnd <= now || grantEnd - grantStart > 7 * day)))
+        return unavailable()
       const wire = ['nexo-whatsapp-piloto-contextual-v1', 'GET', path, scope, timestamps[0],
         starts[0] || '', ends[0] || '', offsets[0] || ''].join('\n')
       if (!$security.equal($security.hs256(wire, key), signatures[0])) return deny()
+      if (persistent && !explicit) return invalid()
 
       const previousWeekday = (at) => {
         let start = Math.floor((at - 10800) / day) * day + 10800 - day
         while ([0, 6].indexOf(new Date((start - 10800) * 1000).getUTCDay()) >= 0) start -= day
         return start
       }
-      // Do not let a valid signature move the pilot into older data.
-      const earliest = previousWeekday(Number(grant[1]))
+      // Persistent access starts at the configured floor, not at the preceding weekday.
+      const earliest = persistent ? grantStart : previousWeekday(grantStart)
       let from = Number(starts[0])
       let to = Number(ends[0])
       if (!explicit) {
@@ -2570,7 +2575,12 @@ routerAdd(
       }
       const output = JSON.stringify(envelope(scanned))
       if (bytes(output) > maxBytes) return unavailable()
-      if (Date.now() >= Number(grant[2]) * 1000) return unavailable()
+      // Durable observer is metadata-only by server policy, regardless of caller.
+      if (persistent) {
+        e.response.header().set('X-Nexo-Movement', locators.length > 0 ? '1' : '0')
+        return e.noContent(204)
+      }
+      if (!persistent && Date.now() >= grantEnd * 1000) return unavailable()
       // No payload when the page offered no context and had denied/unverified rows.
       // 204 is a lacuna, not an end-of-scan or a permission to fall back.
       if (groups.length === 0 && scanned > omitted) {
