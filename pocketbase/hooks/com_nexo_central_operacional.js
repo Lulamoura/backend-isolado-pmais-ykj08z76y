@@ -2394,7 +2394,7 @@ routerAdd(
       const stamp = (n) => new Date(n * 1000).toISOString().replace('T', ' ')
       const rowCap = Math.min(120, maxScan - offset)
       const rows = arrayOf(new DynamicModel({
-        row_id: '', business_id: '', moment: '', direction: '', disposition: '', texto: '',
+        row_id: '', business_id: '', moment: '', direction: '', disposition: '', texto: '', reason: 0,
       }))
 
       // One statement/snapshot. Capture drives the page; ledger team is never authority.
@@ -2417,16 +2417,19 @@ routerAdd(
             max(coalesce(equipe_id, '')) AS team_id,
             max(coalesce(origem, '')) AS origin,
             max(CASE WHEN status IN ('novo', 'promovido') AND retencao = 'operacional'
-              AND tipo_evento = 'mensagem' THEN 0 ELSE 1 END) AS unsafe
+              AND tipo_evento = 'mensagem' THEN 0 ELSE 1 END) AS unsafe,
+            max(CASE WHEN status IN ('novo', 'promovido') AND retencao = 'operacional'
+              AND tipo_evento = 'mensagem_midia' THEN 1 ELSE 0 END) AS media_kind
           FROM com_ledger_comercial
           WHERE fonte = 'whatsapp_uazapi' AND occurred_at >= {:start} AND occurred_at < {:end}
             AND evidencia_ref IN (SELECT evento_id FROM page)
           GROUP BY evidencia_ref, occurred_at
-        ), decisions AS (
+        ), reasons AS (
           SELECT m.id, b.id AS business_id, m.message_at, m.direcao,
             CASE
-              WHEN v.id IS NULL OR b.id IS NULL OR t.id IS NULL THEN 'pending'
-              WHEN t.slug IS NOT 'comercial' OR t.ativo IS NOT 1 THEN 'outside'
+              WHEN v.id IS NULL OR b.id IS NULL THEN 1
+              WHEN t.id IS NULL THEN 2
+              WHEN t.slug IS NOT 'comercial' OR t.ativo IS NOT 1 THEN 3
               WHEN w.id IS NULL OR event_use.n IS NOT 1 OR coalesce(m.message_id, '') = ''
                 OR coalesce(m.chat_id, '') = '' OR coalesce(m.owner, '') = ''
                 OR coalesce(m.instance_name, '') = '' OR coalesce(m.direcao, '') NOT IN ('recebida','enviada_operadora')
@@ -2435,19 +2438,26 @@ routerAdd(
                 OR coalesce(m.received_at, '') = ''
                 OR EXISTS (SELECT 1 FROM com_whatsapp_mensagens a WHERE a.id <> m.id
                   AND a.message_id = m.message_id AND a.provider = m.provider
-                  AND a.instance_name = m.instance_name AND a.owner = m.owner) THEN 'pending'
+                  AND a.instance_name = m.instance_name AND a.owner = m.owner) THEN 4
               WHEN coalesce(lower(m.message_type), '') NOT IN ('text','conversation','extendedtextmessage')
                 OR coalesce(lower(m.media_type), '?') NOT IN ('','text','conversation')
                 OR coalesce(lower(w.media_type), '?') NOT IN ('','text','conversation')
                 OR EXISTS (SELECT 1 FROM com_whatsapp_midias x WHERE x.message_id = m.message_id
                   AND x.provider = m.provider AND x.instance_name = m.instance_name
-                  AND x.owner = m.owner) THEN 'unsupported'
+                  AND x.owner = m.owner) THEN 5
               -- The captured ledger, not a mutable link timestamp, attests business/team at ingestion.
-              WHEN l.n = 1 AND l.unsafe = 0 AND l.business_id = b.id AND l.team_id = t.id
+              WHEN l.n = 1 AND l.business_id = b.id AND l.team_id = t.id
                 AND l.origin = CASE WHEN m.direcao = 'recebida' THEN 'cliente_ou_contato' ELSE 'operadora_comercial' END
-                THEN 'eligible'
-              ELSE 'pending'
-            END AS disposition
+                THEN CASE
+                  WHEN l.unsafe = 0 THEN 0
+                  -- Prior guards ruled out non-text types and persisted media. Inspect text in SQL only.
+                  WHEN l.media_kind = 1 AND EXISTS (SELECT 1 FROM com_whatsapp_mensagens s
+                    WHERE s.id = m.id AND typeof(s.texto) = 'text'
+                      AND length(CAST(s.texto AS BLOB)) BETWEEN 1 AND 512 AND instr(s.texto, char(0)) = 0
+                      AND trim(s.texto, char(9,10,11,12,13,32)) <> '') THEN 7
+                  ELSE 6 END
+              ELSE 6
+            END AS reason
           FROM page m
           LEFT JOIN event_use ON event_use.evento_id = m.evento_id
           LEFT JOIN com_whatsapp_eventos w ON w.id = m.evento_id AND w.provider = m.provider
@@ -2466,10 +2476,14 @@ routerAdd(
           LEFT JOIN com_negocios b ON b.id = v.negocio_id AND b.id <> ''
           LEFT JOIN com_equipes t ON t.id = b.equipe_id
           LEFT JOIN ledger l ON l.evidencia_ref = w.id AND l.occurred_at = m.message_at
+        ), decisions AS (
+          SELECT *, CASE reason WHEN 0 THEN 'eligible' WHEN 3 THEN 'outside'
+            WHEN 5 THEN 'unsupported' ELSE 'pending' END AS disposition
+          FROM reasons
         )
         SELECT d.id AS row_id, CASE WHEN disposition = 'eligible' THEN business_id ELSE '' END AS business_id,
           CASE WHEN disposition = 'eligible' THEN d.message_at ELSE '' END AS moment,
-          CASE WHEN disposition = 'eligible' THEN d.direcao ELSE '' END AS direction, disposition,
+          CASE WHEN disposition = 'eligible' THEN d.direcao ELSE '' END AS direction, disposition, d.reason,
           CASE WHEN disposition = 'eligible' AND typeof(src.texto) = 'text'
             AND length(CAST(src.texto AS BLOB)) BETWEEN 1 AND 512 AND instr(src.texto, char(0)) = 0
             THEN src.texto ELSE '' END AS texto
@@ -2536,7 +2550,24 @@ routerAdd(
       if (Date.now() >= Number(grant[2]) * 1000) return unavailable()
       // No payload when the page offered no context and had denied/unverified rows.
       // 204 is a lacuna, not an end-of-scan or a permission to fall back.
-      if (groups.length === 0 && scanned > omitted) return e.noContent(204)
+      if (groups.length === 0 && scanned > omitted) {
+        const counts = [0, 0, 0, 0, 0, 0, 0, 0]
+        for (let i = 0; i < scanned; i++) {
+          if (rows[i].disposition === 'eligible') continue
+          const reason = rows[i].reason
+          if (!Number.isInteger(reason) || reason < 1 || reason > 7) return unavailable()
+          counts[reason]++
+        }
+        const headers = e.response.header()
+        headers.set('X-Nexo-Diag-Link', String(counts[1]))
+        headers.set('X-Nexo-Diag-Team', String(counts[2] + counts[3]))
+        headers.set('X-Nexo-Diag-Event', String(counts[4]))
+        headers.set('X-Nexo-Diag-Source-Media', String(counts[5]))
+        headers.set('X-Nexo-Diag-Ledger', String(counts[6]))
+        headers.set('X-Nexo-Diag-Ledger-Media-Text', String(counts[7]))
+        headers.set('X-Nexo-Diag-Omitted', String(omitted))
+        return e.noContent(204)
+      }
       e.response.header().set('Content-Type', 'application/json; charset=utf-8')
       return e.string(200, output)
     } catch (_) { return unavailable() }
